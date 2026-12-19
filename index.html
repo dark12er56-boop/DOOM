@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arena DOOM — LOS Fix</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #090a0f;
+      color: #f4f5f8;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+    #stage {
+      position: relative;
+      width: min(100vw, 960px);
+      aspect-ratio: 16 / 10;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #000;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: pixelated;
+      cursor: crosshair;
+    }
+    #hud {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 14px;
+      background: linear-gradient(to top, rgba(8, 9, 14, 0.94), rgba(8, 9, 14, 0.72));
+      font-size: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .hud-group { display: flex; align-items: center; gap: 14px; }
+    .hp { color: #ff5964; font-weight: 800; }
+    .kills { color: #ffd166; font-weight: 800; }
+    .dash-wrap { display: flex; align-items: center; gap: 6px; }
+    .dash-bar {
+      width: 68px; height: 8px;
+      background: rgba(255,255,255,0.14);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .dash-fill {
+      height: 100%;
+      width: 100%;
+      background: #4cc9f0;
+      transition: width 0.05s linear;
+    }
+    #endScreen {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(8, 9, 14, 0.86);
+      text-align: center;
+      padding: 20px;
+    }
+    #endScreen button {
+      background: #ef233c;
+      color: #fff;
+      border: none;
+      padding: 10px 24px;
+      border-radius: 7px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #endScreen button:hover { background: #ff2a45; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="game" width="480" height="300"></canvas>
+    <div id="hud">
+      <div class="hud-group">
+        <div>HP <span class="hp" id="hp">100</span></div>
+        <div class="dash-wrap">
+          <span>DASH</span>
+          <div class="dash-bar"><div class="dash-fill" id="dashFill"></div></div>
+        </div>
+        <div>LEFT <span class="kills" id="left">5</span></div>
+      </div>
+      <div>WASD / Arrows: Move &nbsp;|&nbsp; Shift / R-Click: Dash &nbsp;|&nbsp; Mouse: Aim &nbsp;|&nbsp; L-Click: Shoot</div>
+    </div>
+    <div id="endScreen">
+      <h2 id="endTitle">SECTOR CLEAR</h2>
+      <p id="endSub" style="font-size:13px;color:#c8cdd9;"></p>
+      <button id="retryBtn">Play Again</button>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const hpEl = document.getElementById("hp");
+const leftEl = document.getElementById("left");
+const dashFill = document.getElementById("dashFill");
+const endScreen = document.getElementById("endScreen");
+const endTitle = document.getElementById("endTitle");
+const endSub = document.getElementById("endSub");
+const retryBtn = document.getElementById("retryBtn");
+
+const W = canvas.width;
+const H = canvas.height;
+const FOV = Math.PI / 3;
+
+const MAP = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,2,0,0,0,0,0,3,0,0,2,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,2,0,0,0,2,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,2,0,0,0,2,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,2,0,0,0,0,0,3,0,0,2,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+];
+
+function makeTextures() {
+  const texSize = 64;
+  const textures = {};
+
+  const c1 = document.createElement("canvas");
+  c1.width = c1.height = texSize;
+  const g1 = c1.getContext("2d");
+  g1.fillStyle = "#4a1920";
+  g1.fillRect(0, 0, texSize, texSize);
+  for (let row = 0; row < 8; row++) {
+    const y = row * 8;
+    const offset = (row % 2) * 8;
+    for (let col = -1; col < 5; col++) {
+      const x = col * 16 + offset;
+      g1.fillStyle = (row + col) % 2 === 0 ? "#9e2a3b" : "#822030";
+      g1.fillRect(x + 1, y + 1, 14, 6);
+    }
+  }
+  textures[1] = c1;
+
+  const c2 = document.createElement("canvas");
+  c2.width = c2.height = texSize;
+  const g2 = c2.getContext("2d");
+  g2.fillStyle = "#2b3545";
+  g2.fillRect(0, 0, texSize, texSize);
+  g2.strokeStyle = "#181f2a";
+  g2.lineWidth = 2;
+  g2.strokeRect(2, 2, texSize - 4, texSize - 4);
+  g2.beginPath();
+  g2.moveTo(0, texSize / 2);
+  g2.lineTo(texSize, texSize / 2);
+  g2.stroke();
+  g2.fillStyle = "#6c7d96";
+  for (const px of [7, texSize - 8]) {
+    for (const py of [7, texSize / 2 - 7, texSize / 2 + 7, texSize - 8]) {
+      g2.fillRect(px, py, 2, 2);
+    }
+  }
+  textures[2] = c2;
+
+  const c3 = document.createElement("canvas");
+  c3.width = c3.height = texSize;
+  const g3 = c3.getContext("2d");
+  g3.fillStyle = "#242731";
+  g3.fillRect(0, 0, texSize, texSize);
+  g3.fillStyle = "#f4a226";
+  g3.fillRect(26, 0, 12, texSize);
+  g3.fillStyle = "#ffe082";
+  g3.fillRect(29, 0, 6, texSize);
+  textures[3] = c3;
+
+  return { texSize, textures };
+}
+
+const { texSize, textures } = makeTextures();
+const texData = {};
+for (const [k, cvs] of Object.entries(textures)) {
+  texData[k] = cvs.getContext("2d").getImageData(0, 0, texSize, texSize).data;
+}
+
+const DASH_COOLDOWN = 1.15;
+const DASH_DURATION = 0.16;
+
+let player, enemies, keys, active, muzzle, recoil, hitFlash, damageSources, lastTime, lastMouseX, edgeTurn;
+
+function initGame() {
+  player = {
+    x: 2.5, y: 5.0, angle: 0, hp: 100, cooldown: 0,
+    dashTimer: 0, dashCooldownTimer: 0, dashDirX: 0, dashDirY: 0, invulnTimer: 0
+  };
+  enemies = [
+    { x: 6.2, y: 5.0, hp: 2, maxHp: 2, alive: true, flash: 0, atk: 1.4, canSee: false, kind: "stalker" },
+    { x: 8.5, y: 3.2, hp: 2, maxHp: 2, alive: true, flash: 0, atk: 1.6, canSee: false, kind: "stalker" },
+    { x: 8.8, y: 7.0, hp: 2, maxHp: 2, alive: true, flash: 0, atk: 1.5, canSee: false, kind: "stalker" },
+    { x: 11.2, y: 4.5, hp: 3, maxHp: 3, alive: true, flash: 0, atk: 1.3, canSee: false, kind: "brute" },
+    { x: 11.2, y: 6.2, hp: 3, maxHp: 3, alive: true, flash: 0, atk: 1.4, canSee: false, kind: "brute" }
+  ];
+  damageSources = [];
+  keys = {};
+  active = true;
+  muzzle = 0;
+  recoil = 0;
+  hitFlash = 0;
+  lastMouseX = null;
+  edgeTurn = 0;
+  endScreen.style.display = "none";
+  syncHud();
+}
+
+function syncHud() {
+  hpEl.textContent = player.hp;
+  leftEl.textContent = enemies.filter(e => e.alive).length;
+  const readyPct = Math.max(0, Math.min(100, (1 - player.dashCooldownTimer / DASH_COOLDOWN) * 100));
+  dashFill.style.width = `${readyPct}%`;
+  dashFill.style.background = player.dashCooldownTimer <= 0 ? "#4cc9f0" : "#5c677d";
+}
+
+function isSolid(x, y) {
+  const mx = Math.floor(x);
+  const my = Math.floor(y);
+  if (my < 0 || my >= MAP.length || mx < 0 || mx >= MAP[0].length) return 1;
+  return MAP[my][mx];
+}
+
+function hasLineOfSight(x0, y0, x1, y1) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  const steps = Math.max(1, Math.ceil(dist / 0.08));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (isSolid(x0 + dx * t, y0 + dy * t)) return false;
+  }
+  return true;
+}
+
+function tryDash() {
+  if (!active || player.dashCooldownTimer > 0 || player.dashTimer > 0) return;
+
+  const fx = Math.cos(player.angle), fy = Math.sin(player.angle);
+  const rx = -fy, ry = fx;
+  let dx = 0, dy = 0;
+  if (keys["KeyW"] || keys["ArrowUp"]) { dx += fx; dy += fy; }
+  if (keys["KeyS"] || keys["ArrowDown"]) { dx -= fx; dy -= fy; }
+  if (keys["KeyD"] || keys["ArrowRight"]) { dx += rx; dy += ry; }
+  if (keys["KeyA"] || keys["ArrowLeft"]) { dx -= rx; dy -= ry; }
+
+  if (Math.hypot(dx, dy) < 0.01) {
+    dx = fx;
+    dy = fy;
+  } else {
+    const len = Math.hypot(dx, dy);
+    dx /= len;
+    dy /= len;
+  }
+
+  player.dashDirX = dx;
+  player.dashDirY = dy;
+  player.dashTimer = DASH_DURATION;
+  player.dashCooldownTimer = DASH_COOLDOWN;
+  player.invulnTimer = DASH_DURATION + 0.08;
+}
+
+function fireWeapon() {
+  if (!active || player.cooldown > 0) return;
+  player.cooldown = 0.2;
+  muzzle = 0.07;
+  recoil = 1.0;
+
+  const cos = Math.cos(player.angle);
+  const sin = Math.sin(player.angle);
+  let wallDist = 24;
+  for (let d = 0.04; d < 24; d += 0.04) {
+    if (isSolid(player.x + cos * d, player.y + sin * d)) {
+      wallDist = d;
+      break;
+    }
+  }
+
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const dx = e.x - player.x;
+    const dy = e.y - player.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= wallDist || dist < 0.2) continue;
+
+    let diff = Math.atan2(dy, dx) - player.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+
+    const halfAngle = Math.atan2(0.45, dist);
+    if (Math.abs(diff) <= halfAngle) {
+      e.hp -= 1;
+      e.flash = 0.14;
+      if (e.hp <= 0) {
+        e.alive = false;
+        syncHud();
+      }
+    }
+  }
+}
+
+function update(dt) {
+  if (!active) return;
+  player.cooldown = Math.max(0, player.cooldown - dt);
+  player.dashCooldownTimer = Math.max(0, player.dashCooldownTimer - dt);
+  player.invulnTimer = Math.max(0, player.invulnTimer - dt);
+  muzzle = Math.max(0, muzzle - dt);
+  recoil = Math.max(0, recoil - dt * 5);
+  hitFlash = Math.max(0, hitFlash - dt * 2.5);
+
+  for (let i = damageSources.length - 1; i >= 0; i--) {
+    damageSources[i].alpha -= dt * 1.1;
+    if (damageSources[i].alpha <= 0) damageSources.splice(i, 1);
+  }
+
+  if (document.pointerLockElement !== canvas && Math.abs(edgeTurn) > 0.01) {
+    player.angle += edgeTurn * dt;
+  }
+
+  const pad = 0.24;
+  if (player.dashTimer > 0) {
+    player.dashTimer = Math.max(0, player.dashTimer - dt);
+    const dashSpeed = 12.5;
+    const dmx = player.dashDirX * dashSpeed * dt;
+    const dmy = player.dashDirY * dashSpeed * dt;
+    if (!isSolid(player.x + dmx + Math.sign(dmx) * pad, player.y)) player.x += dmx;
+    if (!isSolid(player.x, player.y + dmy + Math.sign(dmy) * pad)) player.y += dmy;
+  } else {
+    const speed = 3.6;
+    let mx = 0, my = 0;
+    const fx = Math.cos(player.angle), fy = Math.sin(player.angle);
+    const rx = -fy, ry = fx;
+
+    if (keys["KeyW"] || keys["ArrowUp"]) { mx += fx; my += fy; }
+    if (keys["KeyS"] || keys["ArrowDown"]) { mx -= fx; my -= fy; }
+    if (keys["KeyD"] || keys["ArrowRight"]) { mx += rx; my += ry; }
+    if (keys["KeyA"] || keys["ArrowLeft"]) { mx -= rx; my -= ry; }
+
+    const mag = Math.hypot(mx, my);
+    if (mag > 0) {
+      mx = (mx / mag) * speed * dt;
+      my = (my / mag) * speed * dt;
+      if (!isSolid(player.x + mx + Math.sign(mx) * pad, player.y)) player.x += mx;
+      if (!isSolid(player.x, player.y + my + Math.sign(my) * pad)) player.y += my;
+    }
+  }
+
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    e.flash = Math.max(0, e.flash - dt);
+
+    const dx = player.x - e.x;
+    const dy = player.y - e.y;
+    const dist = Math.hypot(dx, dy);
+    e.canSee = dist < 8.5 && hasLineOfSight(e.x, e.y, player.x, player.y);
+
+    if (e.canSee && dist > 1.6) {
+      const step = (e.kind === "brute" ? 1.0 : 1.35) * dt;
+      const sx = (dx / dist) * step;
+      const sy = (dy / dist) * step;
+      if (!isSolid(e.x + sx * 1.5, e.y)) e.x += sx;
+      if (!isSolid(e.x, e.y + sy * 1.5)) e.y += sy;
+    }
+
+    // Only count down attack and deal damage when enemy actually has line of sight
+    if (e.canSee && dist < 5.5) {
+      e.atk -= dt;
+      if (e.atk <= 0) {
+        e.atk = e.kind === "brute" ? 1.6 : 1.35;
+        if (player.invulnTimer <= 0) {
+          const dmg = e.kind === "brute" ? 15 : 10;
+          player.hp = Math.max(0, player.hp - dmg);
+          hitFlash = 0.6;
+          damageSources.push({ worldAngle: Math.atan2(e.y - player.y, e.x - player.x), alpha: 1.0 });
+          syncHud();
+          if (player.hp <= 0) {
+            finish(false);
+            return;
+          }
+        }
+      }
+    } else {
+      // Keep attack ready once seen, without silently ticking through walls
+      e.atk = Math.max(e.atk, 0.55);
+    }
+  }
+
+  syncHud();
+
+  if (enemies.every(e => !e.alive)) {
+    finish(true);
+  }
+}
+
+function finish(won) {
+  active = false;
+  edgeTurn = 0;
+  if (document.pointerLockElement === canvas) document.exitPointerLock();
+  endTitle.textContent = won ? "SECTOR CLEAR" : "DOWNED";
+  endTitle.style.color = won ? "#80ed99" : "#ff5964";
+  endSub.textContent = won
+    ? `All targets cleared with ${player.hp} HP remaining.`
+    : `${enemies.filter(e => e.alive).length} enemies still standing.`;
+  endScreen.style.display = "flex";
+}
+
+function drawEnemySprite(e, dist, zBuffer) {
+  let relAngle = Math.atan2(e.y - player.y, e.x - player.x) - player.angle;
+  while (relAngle > Math.PI) relAngle -= Math.PI * 2;
+  while (relAngle < -Math.PI) relAngle += Math.PI * 2;
+  if (Math.abs(relAngle) > FOV * 0.78) return;
+
+  const screenX = ((relAngle + FOV / 2) / FOV) * W;
+  const scale = e.kind === "brute" ? 1.15 : 0.95;
+  const h = Math.min(H * 1.35, (H / Math.max(0.25, dist)) * scale);
+  const w = h * (e.kind === "brute" ? 0.66 : 0.52);
+  const x0 = Math.floor(screenX - w / 2);
+  const y0 = Math.floor((H - h) / 2 + h * (e.kind === "brute" ? 0.06 : 0.14));
+  const shade = Math.max(0.35, Math.min(1, 1.15 / (1 + dist * 0.07)));
+  const telegraph = e.canSee && e.atk > 0 && e.atk < 0.35;
+
+  for (let sx = Math.max(0, x0); sx < Math.min(W, x0 + w); sx++) {
+    if (dist >= zBuffer[sx]) continue;
+    const u = (sx - x0) / Math.max(1, w);
+
+    if (u < 0.42 || u > 0.58) {
+      ctx.fillStyle = e.flash > 0 ? "#ffffff" : `rgb(${(38 * shade) | 0}, ${(46 * shade) | 0}, ${(62 * shade) | 0})`;
+      ctx.fillRect(sx, y0 + h * 0.62, 1, h * 0.26);
+    }
+
+    if (u >= 0.14 && u <= 0.86) {
+      const r = e.kind === "brute" ? 145 : 52;
+      const g = e.kind === "brute" ? 42 : 138;
+      const b = e.kind === "brute" ? 64 : 124;
+      ctx.fillStyle = e.flash > 0 ? "#ffffff" : `rgb(${(r * shade) | 0}, ${(g * shade) | 0}, ${(b * shade) | 0})`;
+      ctx.fillRect(sx, y0 + h * 0.25, 1, h * 0.4);
+    }
+
+    if (u < 0.24 || u > 0.76) {
+      ctx.fillStyle = e.flash > 0 ? "#ffe066" : `rgb(${(220 * shade) | 0}, ${(120 * shade) | 0}, ${(45 * shade) | 0})`;
+      ctx.fillRect(sx, y0 + h * 0.22, 1, h * 0.16);
+    }
+
+    if (u >= 0.28 && u <= 0.72) {
+      ctx.fillStyle = e.flash > 0 ? "#ffffff" : `rgb(${(72 * shade) | 0}, ${(84 * shade) | 0}, ${(108 * shade) | 0})`;
+      ctx.fillRect(sx, y0 + h * 0.05, 1, h * 0.2);
+
+      if (u >= 0.34 && u <= 0.66) {
+        ctx.fillStyle = telegraph ? "#ffbe0b" : "#ff2a54";
+        ctx.fillRect(sx, y0 + h * 0.11, 1, h * 0.06);
+      }
+    }
+
+    if (u >= 0.4 && u <= 0.6) {
+      ctx.fillStyle = telegraph ? "#fff3b0" : "#ff5964";
+      ctx.fillRect(sx, y0 + h * 0.36, 1, h * 0.12);
+    }
+  }
+
+  if (e.hp < e.maxHp && w > 12) {
+    const barW = Math.min(36, w);
+    const bx = Math.floor(screenX - barW / 2);
+    const by = Math.max(4, y0 - 8);
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
+    ctx.fillRect(bx - 1, by - 1, barW + 2, 5);
+    ctx.fillStyle = "#ff5964";
+    ctx.fillRect(bx, by, Math.max(1, barW * (e.hp / e.maxHp)), 3);
+  }
+}
+
+function render() {
+  const zBuffer = new Float32Array(W);
+  const img = ctx.createImageData(W, H);
+  const out = img.data;
+
+  for (let y = 0; y < H; y++) {
+    const isFloor = y >= H / 2;
+    const t = isFloor ? (y - H / 2) / (H / 2) : 1 - y / (H / 2);
+    const r = isFloor ? 26 + t * 18 : 12 + (1 - t) * 24;
+    const g = isFloor ? 28 + t * 19 : 15 + (1 - t) * 32;
+    const b = isFloor ? 35 + t * 24 : 24 + (1 - t) * 48;
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      out[idx] = r;
+      out[idx + 1] = g;
+      out[idx + 2] = b;
+      out[idx + 3] = 255;
+    }
+  }
+
+  for (let x = 0; x < W; x++) {
+    const rayAngle = player.angle - FOV / 2 + (x / W) * FOV;
+    const dirX = Math.cos(rayAngle);
+    const dirY = Math.sin(rayAngle);
+
+    let dist = 0;
+    let wallType = 0;
+    const step = 0.015;
+    while (!wallType && dist < 24) {
+      dist += step;
+      wallType = isSolid(player.x + dirX * dist, player.y + dirY * dist);
+    }
+
+    const perpDist = Math.max(0.08, dist * Math.cos(rayAngle - player.angle));
+    zBuffer[x] = perpDist;
+    if (!wallType) continue;
+
+    const hitX = player.x + dirX * dist;
+    const hitY = player.y + dirY * dist;
+    let wallX = hitX - Math.floor(hitX);
+    const fracY = hitY - Math.floor(hitY);
+    if (fracY < 0.02 || fracY > 0.98) wallX = fracY;
+
+    const texX = Math.min(texSize - 1, Math.max(0, Math.floor(wallX * texSize)));
+    const lineHeight = Math.min(H * 2.5, Math.floor(H / perpDist));
+    const drawStart = Math.floor((H - lineHeight) / 2);
+    const drawEnd = Math.min(H - 1, drawStart + lineHeight);
+    const shade = Math.max(0.22, Math.min(1, 1.15 / (1 + perpDist * 0.09)));
+
+    const src = texData[wallType] || texData[1];
+    for (let y = Math.max(0, drawStart); y <= drawEnd; y++) {
+      const texY = Math.min(
+        texSize - 1,
+        Math.max(0, Math.floor(((y - drawStart) / lineHeight) * texSize))
+      );
+      const sIdx = (texY * texSize + texX) * 4;
+      const dIdx = (y * W + x) * 4;
+      out[dIdx] = (src[sIdx] * shade) | 0;
+      out[dIdx + 1] = (src[sIdx + 1] * shade) | 0;
+      out[dIdx + 2] = (src[sIdx + 2] * shade) | 0;
+      out[dIdx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+
+  const visibleEnemies = enemies
+    .filter(e => e.alive)
+    .map(e => ({ e, dist: Math.hypot(e.x - player.x, e.y - player.y) }))
+    .sort((a, b) => b.dist - a.dist);
+
+  for (const { e, dist } of visibleEnemies) {
+    drawEnemySprite(e, dist, zBuffer);
+  }
+
+  if (player.dashTimer > 0) {
+    ctx.strokeStyle = "rgba(76, 201, 240, 0.55)";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 14; i++) {
+      const ly = ((i * 23 + Math.floor(performance.now() * 0.1)) % (H - 36)) + 6;
+      const lx = (i % 2 === 0) ? 10 : W - 52;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx + 42, ly);
+      ctx.stroke();
+    }
+  }
+
+  if (hitFlash > 0) {
+    const grad = ctx.createRadialGradient(W / 2, H / 2, W * 0.22, W / 2, H / 2, W * 0.65);
+    grad.addColorStop(0, "rgba(239, 35, 60, 0)");
+    grad.addColorStop(1, `rgba(239, 35, 60, ${hitFlash * 0.55})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  for (const src of damageSources) {
+    let rel = src.worldAngle - player.angle;
+    while (rel > Math.PI) rel -= Math.PI * 2;
+    while (rel < -Math.PI) rel += Math.PI * 2;
+    const radius = 44;
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(rel);
+    ctx.strokeStyle = `rgba(255, 59, 86, ${Math.max(0, src.alpha)})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, -0.35, 0.35);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const kick = recoil * 12;
+  const gunX = W / 2 + 28;
+  const gunY = H - 64 + kick;
+  ctx.fillStyle = "#2b303c";
+  ctx.fillRect(gunX, gunY, 34, 64);
+  ctx.fillStyle = "#4d5568";
+  ctx.fillRect(gunX + 6, gunY - 12, 22, 16);
+  ctx.fillStyle = "#ff5964";
+  ctx.fillRect(gunX + 10, gunY + 12, 14, 5);
+
+  if (muzzle > 0) {
+    ctx.fillStyle = "rgba(255, 224, 102, 0.92)";
+    ctx.beginPath();
+    ctx.arc(gunX + 17, gunY - 22, 18, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - 7, H / 2);
+  ctx.lineTo(W / 2 + 7, H / 2);
+  ctx.moveTo(W / 2, H / 2 - 7);
+  ctx.lineTo(W / 2, H / 2 + 7);
+  ctx.stroke();
+
+  const s = 5;
+  ctx.globalAlpha = 0.72;
+  for (let r = 0; r < MAP.length; r++) {
+    for (let c = 0; c < MAP[0].length; c++) {
+      ctx.fillStyle = MAP[r][c] ? "#8d99ae" : "#11141d";
+      ctx.fillRect(8 + c * s, 8 + r * s, s - 1, s - 1);
+    }
+  }
+  ctx.fillStyle = "#ff5964";
+  for (const e of enemies) {
+    if (e.alive) ctx.fillRect(8 + e.x * s - 1.5, 8 + e.y * s - 1.5, 3, 3);
+  }
+  ctx.fillStyle = player.invulnTimer > 0 ? "#4cc9f0" : "#ffd166";
+  ctx.fillRect(8 + player.x * s - 2, 8 + player.y * s - 2, 4, 4);
+  ctx.globalAlpha = 1;
+}
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000 || 0);
+  lastTime = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+window.addEventListener("keydown", e => {
+  keys[e.code] = true;
+  if (e.code === "Space") { e.preventDefault(); fireWeapon(); }
+  if (e.code === "ShiftLeft" || e.code === "ShiftRight") { e.preventDefault(); tryDash(); }
+});
+window.addEventListener("keyup", e => { keys[e.code] = false; });
+
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+
+canvas.addEventListener("mousedown", e => {
+  if (!active) return;
+  if (e.button === 2) {
+    e.preventDefault();
+    tryDash();
+    return;
+  }
+  if (e.button === 0) {
+    try {
+      if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+        canvas.requestPointerLock();
+      }
+    } catch (_) {}
+    fireWeapon();
+  }
+});
+
+window.addEventListener("mousemove", e => {
+  if (!active) return;
+
+  if (document.pointerLockElement === canvas) {
+    player.angle += e.movementX * 0.0032;
+    edgeTurn = 0;
+    lastMouseX = null;
+    return;
+  }
+
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0) return;
+
+  const insideX = e.clientX >= rect.left && e.clientX <= rect.right;
+  const insideY = e.clientY >= rect.top && e.clientY <= rect.bottom;
+
+  if (insideX && lastMouseX !== null) {
+    player.angle += (e.clientX - lastMouseX) * 0.0045;
+  }
+  lastMouseX = insideX ? e.clientX : null;
+
+  if (insideX && insideY) {
+    const ratio = (e.clientX - rect.left) / rect.width;
+    if (ratio < 0.16) edgeTurn = -2.3 * ((0.16 - ratio) / 0.16);
+    else if (ratio > 0.84) edgeTurn = 2.3 * ((ratio - 0.84) / 0.16);
+    else edgeTurn = 0;
+  } else {
+    edgeTurn = 0;
+  }
+});
+
+canvas.addEventListener("mouseleave", () => {
+  edgeTurn = 0;
+  lastMouseX = null;
+});
+
+retryBtn.addEventListener("click", () => {
+  initGame();
+  lastTime = performance.now();
+});
+
+initGame();
+lastTime = performance.now();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
